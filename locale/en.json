@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity subagent",
+    "description": "Run local Antigravity as an unattended external DSH subagent over ACP on macOS. Defaults to read-only permissions and requires a live system proxy."
+  }
+}
