@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Antigravity 子智能体",
-    "description": "在 macOS 上通过 ACP 将本机 Antigravity 作为无人值守的外部子代理运行；默认只读权限，并要求系统代理可用。"
+    "description": "通过 ACP 将本机 Antigravity 作为无人值守的外部子代理运行；默认只读权限，要求系统代理可用。支持 macOS 与 Windows 10/11（x64）。"
   }
 }

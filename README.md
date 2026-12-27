@@ -2,7 +2,7 @@
 
 通过 Antigravity ACP 协议（`agy acp --stdio`）把本机 Antigravity CLI 集成为 DeepSeek Harness（DSH）的原生外部子代理，提供 `subagent_agy` 工具与 `/subagy` 指令。
 
-> 独立第三方插件，与 DeepSeek、Google/Antigravity 无隶属或背书关系。当前支持 macOS 与 Windows（x64）。
+> 独立第三方插件，与 DeepSeek、Google/Antigravity 无隶属或背书关系。当前支持 macOS 与 Windows 10/11（x64）。
 
 ## 功能
 
