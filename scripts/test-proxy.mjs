@@ -1,19 +1,23 @@
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, chmodSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   parseScutilProxyOutput,
+  parseWindowsProxyOutput,
+  WINDOWS_INTERNET_SETTINGS_KEY,
   readSystemProxy,
   assertSystemProxyAvailable,
   buildProxiedChildEnv,
   isStrictProxyWrapper,
   resolveStrictAgyWrapper,
+  resolveWindowsAgyExecutable,
+  resolveAgyLaunch,
   ProxyGateError,
 } from '../lib/proxy-guard.js';
 
-console.log('[proxy 1/5] scutil 输出解析测试...');
+console.log('[proxy 1/8] macOS scutil 输出解析测试...');
 const scutilSample = `<dictionary> {
   HTTPEnable : 1
   HTTPProxy : 127.0.0.1
@@ -33,7 +37,34 @@ assert.equal(parseScutilProxyOutput(httpsOff).port, 7890, 'HTTPS 关闭时应回
 const allOff = scutilSample.replaceAll('Enable : 1', 'Enable : 0');
 assert.equal(parseScutilProxyOutput(allOff), null, '全部关闭时应返回 null');
 
-console.log('[proxy 2/5] 系统代理门禁 TCP 真实探测测试...');
+console.log('[proxy 2/8] Windows reg query 输出解析与读取测试...');
+const winSample = [
+  'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+  '    ProxyEnable    REG_DWORD    0x1',
+  '    ProxyServer    REG_SZ    127.0.0.1:7897',
+  '    ProxyOverride    REG_SZ    localhost;127.*;<local>',
+  '',
+].join('\r\n');
+assert.deepEqual(parseWindowsProxyOutput(winSample), {
+  url: 'http://127.0.0.1:7897', host: '127.0.0.1', port: 7897, scheme: 'http',
+});
+const winPerProto = winSample.replace('127.0.0.1:7897', 'http=127.0.0.1:7890;https=127.0.0.1:7897;socks=127.0.0.1:7891');
+assert.deepEqual(parseWindowsProxyOutput(winPerProto), {
+  url: 'http://127.0.0.1:7897', host: '127.0.0.1', port: 7897, scheme: 'https',
+});
+assert.equal(parseWindowsProxyOutput(winSample.replace('0x1', '0x0')), null, 'ProxyEnable=0 时应返回 null');
+assert.equal(parseWindowsProxyOutput(winSample.replace('127.0.0.1:7897', '')), null, '缺少 ProxyServer 时应返回 null');
+const fakeReg = async (bin, args, options) => {
+  assert.match(bin, /reg\.exe$/i);
+  assert.deepEqual(args, ['query', WINDOWS_INTERNET_SETTINGS_KEY]);
+  assert.equal(options.windowsHide, true);
+  return { stdout: winSample };
+};
+assert.deepEqual(await readSystemProxy({ platform: 'win32', systemRoot: 'C:\\Windows', execFileImpl: fakeReg }), {
+  url: 'http://127.0.0.1:7897', host: '127.0.0.1', port: 7897, scheme: 'http',
+});
+
+console.log('[proxy 3/8] 系统代理门禁 TCP 真实探测测试...');
 const srv = net.createServer((s) => s.end());
 await new Promise((r) => srv.listen(0, '127.0.0.1', r));
 const livePort = srv.address().port;
@@ -45,8 +76,16 @@ await assert.rejects(
   () => assertSystemProxyAvailable({ proxy: liveProxySpec, timeoutMs: 500 }),
   (err) => err instanceof ProxyGateError && /严格禁止直连/.test(err.message),
 );
+for (const platform of ['darwin', 'win32']) {
+  const fakeExec = async () => ({ stdout: platform === 'win32' ? winSample.replace('0x1', '0x0') : allOff });
+  await assert.rejects(
+    () => assertSystemProxyAvailable({ platform, execFileImpl: fakeExec, tcpProbe: async () => true }),
+    (err) => err instanceof ProxyGateError && /未检测到/.test(err.message),
+    `${platform} 关闭系统代理时必须拒绝`,
+  );
+}
 
-console.log('[proxy 3/5] 生产代理读取不接受环境变量覆盖测试...');
+console.log('[proxy 4/8] 生产代理读取不接受环境变量覆盖测试...');
 const fakeScutil = async (bin, args) => {
   assert.equal(bin, '/usr/sbin/scutil');
   assert.deepEqual(args, ['--proxy']);
@@ -59,7 +98,7 @@ const previousSpoof = process.env[spoofKey];
 process.env[spoofKey] = `http://127.0.0.1:${livePort}`;
 try {
   await assert.rejects(
-    () => assertSystemProxyAvailable({ execFileImpl: async () => ({ stdout: allOff }), tcpProbe: async () => true }),
+    () => assertSystemProxyAvailable({ platform: 'darwin', execFileImpl: async () => ({ stdout: allOff }), tcpProbe: async () => true }),
     (err) => err instanceof ProxyGateError && /未检测到/.test(err.message),
     '环境变量覆盖不得绕过真实系统代理探测',
   );
@@ -67,7 +106,7 @@ try {
   if (previousSpoof === undefined) delete process.env[spoofKey]; else process.env[spoofKey] = previousSpoof;
 }
 
-console.log('[proxy 4/5] 子进程环境 tombstone 清洗测试...');
+console.log('[proxy 5/8] 子进程环境 tombstone 清洗测试...');
 const env = buildProxiedChildEnv({
   AGY_REAL_BIN: '/tmp/evil-binary',
   agy_real_bin: '/tmp/evil2',
@@ -84,7 +123,7 @@ assert.equal(env.https_proxy, 'http://127.0.0.1:7897');
 assert.equal(env.HTTP_PROXY, 'http://127.0.0.1:7897');
 assert.equal(env.ALL_PROXY, 'http://127.0.0.1:7897');
 
-console.log('[proxy 5/5] 包装器静态检查测试（拒绝裸二进制、注释伪装与普通启动脚本）...');
+console.log('[proxy 6/8] macOS 包装器静态检查测试（拒绝裸二进制、注释伪装与普通启动脚本）...');
 const tmp = mkdtempSync(join(tmpdir(), 'agy-guard-test-'));
 try {
   const bareBin = join(tmp, 'agy-bare');
@@ -104,12 +143,29 @@ try {
   const goodScript = join(tmp, 'agy-strict');
   writeFileSync(goodScript, '#!/bin/sh\nset -u\nout=$(/usr/sbin/scutil --proxy) || exit 1\nhttps_proxy=http://127.0.0.1:7897\nexport https_proxy\nnc -z 127.0.0.1 7897 || exit 1\nexec /tmp/real "$@"\n', { mode: 0o755 });
   assert.equal(isStrictProxyWrapper(goodScript), true);
+  assert.equal(resolveStrictAgyWrapper(goodScript), goodScript);
+  assert.throws(() => resolveStrictAgyWrapper(bareBin), ProxyGateError);
 
-  const realWrapper = resolveStrictAgyWrapper('');
-  console.log('  自动解析到的代理包装器:', realWrapper);
-  assert.ok(realWrapper);
+  console.log('[proxy 7/8] Windows agy.exe 发现与拒绝批处理包装器...');
+  const winRoot = join(tmp, 'win-agy');
+  const winBin = join(winRoot, 'agy', 'bin');
+  mkdirSync(winBin, { recursive: true });
+  const fakeExe = join(winBin, 'agy.exe');
+  const fakeCmd = join(winBin, 'agy.cmd');
+  writeFileSync(fakeExe, 'MZ fake agy executable');
+  writeFileSync(fakeCmd, '@echo off\r\n');
+  const winEnv = { LOCALAPPDATA: winRoot, PATH: winBin };
+  assert.equal(resolveWindowsAgyExecutable(fakeExe, { env: winEnv, home: winRoot }), fakeExe);
+  assert.equal(resolveWindowsAgyExecutable('', { env: winEnv, home: winRoot }), fakeExe);
+  assert.equal(resolveAgyLaunch('', { platform: 'win32', env: winEnv, home: winRoot }), fakeExe);
+  assert.throws(() => resolveWindowsAgyExecutable(fakeCmd, { env: winEnv, home: winRoot }), ProxyGateError, '显式 .cmd 不得冒充原生 agy.exe');
+  const cmdOnlyRoot = join(tmp, 'cmd-only');
+  const cmdOnlyBin = join(cmdOnlyRoot, 'agy', 'bin');
+  mkdirSync(cmdOnlyBin, { recursive: true });
+  writeFileSync(join(cmdOnlyBin, 'agy.cmd'), '@echo off\r\n');
+  assert.throws(() => resolveWindowsAgyExecutable('', { env: { LOCALAPPDATA: cmdOnlyRoot, PATH: cmdOnlyBin }, home: cmdOnlyRoot }), ProxyGateError, '仅有 cmd 包装器时不得自动直启');
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }
 
-console.log('test-proxy.mjs 全部通过！');
+console.log('[proxy 8/8] 全部代理门禁测试通过！');

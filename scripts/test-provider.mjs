@@ -1,30 +1,42 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { startAgyRun } from '../lib/run.js';
 import { apply, Config } from '../lib/index.js';
 import { ProxyGateError } from '../lib/proxy-guard.js';
 
+const IS_WIN = process.platform === 'win32';
 const tmp = mkdtempSync(join(tmpdir(), 'agy-plugin-test-'));
-const mockScript = new URL('./mock-agy-server.mjs', import.meta.url).pathname;
-const wrapper = join(tmp, 'agy-strict-wrapper');
-writeFileSync(wrapper, '#!/bin/sh\n# deterministic mock wrapper for provider tests\nhttps_proxy=http://127.0.0.1:7897; export https_proxy\nif false; then /usr/sbin/scutil --proxy >/dev/null || exit 1; /usr/bin/nc -z 127.0.0.1 7897 >/dev/null 2>&1 || exit 1; fi\n/usr/bin/env > "' + join(tmp, 'env.txt') + '"\nexec "' + process.execPath + '" "' + mockScript + '" "$@"\n', { mode: 0o755 });
+const mockScript = fileURLToPath(new URL('./mock-agy-server.mjs', import.meta.url));
+const wrapper = join(tmp, IS_WIN ? 'agy-strict-wrapper.exe' : 'agy-strict-wrapper');
+const envDump = join(tmp, 'env.txt');
+if (IS_WIN) {
+  // 测试替身：Windows 路径必需是原生 .exe 扩展名；localSpawn 会用 Node 直接运行 mock 服务。
+  writeFileSync(wrapper, 'MZ deterministic mock agy executable');
+} else {
+  writeFileSync(wrapper, '#!/bin/sh\n# deterministic mock wrapper for provider tests\nhttps_proxy=http://127.0.0.1:7897; export https_proxy\nif false; then /usr/sbin/scutil --proxy >/dev/null || exit 1; /usr/bin/nc -z 127.0.0.1 7897 >/dev/null 2>&1 || exit 1; fi\n/usr/bin/env > "' + envDump + '"\nexec "' + process.execPath + '" "' + mockScript + '" "$@"\n', { mode: 0o755 });
+}
 
+let lastSpecEnv = null;
 function localSpawn(spec) {
-  const [program, ...args] = spec.argv;
-  // 模拟 DSH subprocess：在父环境上叠加显式值，undefined 作为 tombstone 删除同名变量。
-  const merged = { ...process.env, ...spec.env };
+  lastSpecEnv = spec.env;
+  let program;
+  let args;
+  if (IS_WIN) {
+    // 插件在 Windows 解析到的 argv[0] 是真实 agy.exe；测试中把它替换为 Node + mock ACP 服务，保留协议参数。
+    program = process.execPath;
+    args = [mockScript, ...spec.argv.slice(1)];
+  } else {
+    [program, ...args] = spec.argv;
+  }
   const childEnv = {};
-  for (const [key, value] of Object.entries(merged)) {
+  for (const [key, value] of Object.entries({ ...process.env, ...spec.env })) {
     if (value !== undefined) childEnv[key] = value;
   }
-  const child = spawn(program, args, {
-    cwd: spec.cwd,
-    env: childEnv,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
+  const child = spawn(program, args, { cwd: spec.cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: IS_WIN });
   const done = new Promise((resolve, reject) => {
     child.once('error', reject);
     child.once('exit', (exitCode, signal) => resolve({ exitCode, signal }));
@@ -42,13 +54,17 @@ function localSpawn(spec) {
       });
     },
     terminate() {
-      try { child.kill('SIGKILL'); } catch {}
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      try {
+        if (IS_WIN && child.pid) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+        else child.kill('SIGKILL');
+      } catch {}
     },
   };
 }
 
 const baseSpec = {
-  cwd: '/tmp',
+  cwd: tmp,
   model: 'm-good',
   fallbackModels: ['m-fallback'],
   reasoningEffort: 'high',
@@ -96,11 +112,20 @@ try {
   assert.ok(res1.output[0].text.includes('AGY_MOCK[m-good]: 你好 agy'), res1.output[0].text);
   assert.ok(res1.output[0].text.includes('[IMAGE:image/png]'), '图片附件必须转成 ACP image 块发送给 agy');
 
-  const childEnvLines = readFileSync(join(tmp, 'env.txt'), 'utf8');
-  assert.ok(!childEnvLines.includes('AGY_REAL_BIN='), 'AGY_REAL_BIN 不得传入子进程');
-  assert.ok(!childEnvLines.includes('AGY_SCUTIL_BIN='), 'AGY_SCUTIL_BIN 不得传入子进程');
-  assert.ok(!childEnvLines.includes('AGY_NC_BIN='), 'AGY_NC_BIN 不得传入子进程');
-  assert.ok(childEnvLines.includes('https_proxy=http://127.0.0.1:7897'), '代理变量必须注入子进程');
+  if (IS_WIN) {
+    assert.ok(lastSpecEnv, '应捕获 Windows 子进程环境');
+    assert.equal(lastSpecEnv.AGY_REAL_BIN, undefined);
+    assert.equal(lastSpecEnv.AGY_SCUTIL_BIN, undefined);
+    assert.equal(lastSpecEnv.AGY_NC_BIN, undefined);
+    assert.equal(lastSpecEnv.HTTPS_PROXY, 'http://127.0.0.1:7897');
+    assert.ok(String(lastSpecEnv.PATH).startsWith(tmp + ';'), 'Windows PATH 必须前置 agy 目录并使用分号分隔');
+  } else {
+    const childEnvLines = readFileSync(envDump, 'utf8');
+    assert.ok(!childEnvLines.includes('AGY_REAL_BIN='), 'AGY_REAL_BIN 不得传入子进程');
+    assert.ok(!childEnvLines.includes('AGY_SCUTIL_BIN='), 'AGY_SCUTIL_BIN 不得传入子进程');
+    assert.ok(!childEnvLines.includes('AGY_NC_BIN='), 'AGY_NC_BIN 不得传入子进程');
+    assert.ok(childEnvLines.includes('https_proxy=http://127.0.0.1:7897'), '代理变量必须注入子进程');
+  }
   console.log('  子进程环境代理变量与 AGY_REAL_BIN 清洗验证通过。');
 
   console.log('[run 3/4] 模型回退测试（m-bad set_model 失败后回退到 m-fallback）...');

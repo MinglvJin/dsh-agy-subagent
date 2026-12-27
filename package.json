@@ -1,8 +1,8 @@
 {
   "name": "@ander_kim/dsh-agy-subagent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "ander_kim <Minglv_Jin@163.com>",
-  "description": "通过 Antigravity ACP 协议将本机 Antigravity CLI 集成为 DeepSeek Harness 原生外部子代理；无人值守策略默认只读，仅支持 macOS。",
+  "description": "通过 Antigravity ACP 协议将本机 Antigravity CLI 集成为 DeepSeek Harness 原生外部子代理；无人值守策略默认只读，支持 macOS 与 Windows。",
   "type": "module",
   "main": "./lib/index.js",
   "icon": "./icon.svg",
@@ -19,6 +19,7 @@
     "icon.svg",
     "locale/*.json",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "publishConfig": {
@@ -44,12 +45,12 @@
   "license": "MIT",
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": ">=0.3.0-rc.5 <0.4.0"
+    "dsh": ">=0.3.0-rc.4 <0.4.0"
   },
   "peerDependencies": {
     "@deepseek-ai/schemastery": "^3.18.0",
-    "@deepseek-ai/dsh-subagent": ">=0.3.0-rc.5 <0.4.0",
-    "@deepseek-ai/dsh-subprocess": ">=0.3.0-rc.5 <0.4.0"
+    "@deepseek-ai/dsh-subagent": ">=0.3.0-rc.4 <0.4.0",
+    "@deepseek-ai/dsh-subprocess": ">=0.3.0-rc.4 <0.4.0"
   },
   "homepage": "https://github.com/MinglvJin/dsh-agy-subagent#readme",
   "bugs": {
@@ -60,6 +61,7 @@
     "url": "git+https://github.com/MinglvJin/dsh-agy-subagent.git"
   },
   "os": [
-    "darwin"
+    "darwin",
+    "win32"
   ]
 }
