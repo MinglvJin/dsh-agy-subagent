@@ -16,7 +16,7 @@
 ## 环境要求
 
 - macOS，或 Windows 10/11（x64）。
-- DeepSeek Harness `>=0.3.0-rc.4 <0.4.0`（已在 `0.3.0-rc.4` 验证）。
+- DeepSeek Harness `>=0.3.0-rc.4 <=0.4.0-rc.1`（本机运行验证 `0.3.0-rc.4`；0.4.0-rc.1 经兼容性分析确认）。
 - Node.js `^22.19.0 || >=24.0.0`。
 - 已安装并登录 Antigravity CLI（`agy` 支持 `agy acp --stdio`；Windows 0.2.0 已用 agy 1.5.24 实测）。
 - 已开启系统代理且代理端口可连接；本插件不直连，也不支持通过环境变量模拟或关闭门禁。
